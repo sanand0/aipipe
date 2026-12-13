@@ -28,6 +28,43 @@ const parseBody = (body) => {
   return JSON.parse(String(body));
 };
 
+describe("JSON request validation", () => {
+  test.each([
+    "/openai/v1/chat/completions",
+    "/openrouter/v1/chat/completions",
+    "/geminiv1beta/models/gemini-2.5-flash:generateContent",
+  ])("returns 400 rather than throwing on malformed JSON at %s", async (path) => {
+    const token = await createTestToken();
+    await seedUsage({});
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    expect((await workerFetch("/usage", { headers })).status).toBe(200);
+    for (const body of ["{'model':'gpt-5.4-nano'}", "null", "[]", "42", ""]) {
+      const response = await workerFetch(path, { method: "POST", headers, body });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message: "Request body must be a valid JSON object" });
+    }
+    expect((await readUsage(token)).cost).toBe(0);
+  });
+
+  test("the same JWT still proxies a valid chat request and records usage", async () => {
+    const token = await createTestToken();
+    await seedUsage({});
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    expect((await workerFetch("/usage", { headers })).status).toBe(200);
+    const path = "/openai/v1/chat/completions";
+    expect((await workerFetch(path, { method: "POST", headers, body: "{'model':'gpt-5.4-nano'}" })).status).toBe(400);
+    replyJson(fetchMock, {
+      origin: "https://api.openai.com", path: "/v1/chat/completions", method: "POST",
+      body: { model: "gpt-5.4-nano", usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [] },
+    });
+    const response = await workerFetch(path, {
+      method: "POST", headers, body: JSON.stringify({ model: "gpt-5.4-nano", messages: [{ role: "user", content: "Hello" }] }),
+    });
+    expect(response.status).toBe(200);
+    expect((await readUsage(token)).cost).toBeGreaterThan(0);
+  });
+});
+
 describe("OpenAI provider", () => {
   test("rejects non-JSON bodies", async () => {
     const token = await createTestToken();

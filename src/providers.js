@@ -78,6 +78,13 @@ const parseUsage = (u) =>
     }
     : undefined;
 
+// Reject malformed or non-object client JSON before transforming or forwarding it.
+const requestJson = async (request) => {
+  const json = await request.json().catch(() => null);
+  return json && typeof json == "object" && !Array.isArray(json) ? json : null;
+};
+const invalidJson = { error: { code: 400, message: "Request body must be a valid JSON object" } };
+
 const promptBytes = (json) => new TextEncoder().encode(JSON.stringify(json)).length;
 
 const estimateOpenrouterCost = async (json) => {
@@ -99,7 +106,8 @@ export const providers = {
           }
           body = await request.arrayBuffer();
         } else {
-          const json = await request.json();
+          const json = await requestJson(request);
+          if (!json) return invalidJson;
           if (!nativeKey && !json.model) {
             return { error: { code: 400, message: "Pass a JSON body with {model} so we can calculate cost" } };
           }
@@ -167,7 +175,8 @@ export const providers = {
         if (!request.headers.get("Content-Type")?.includes("application/json")) {
           return { error: { code: 400, message: "Pass a JSON body with {model} so we can calculate cost" } };
         }
-        let json = await request.json();
+        let json = await requestJson(request);
+        if (!json) return invalidJson;
         // Skip pricing validation for native keys (user handles their own costs)
         if (!nativeKey && !openaiCost[json.model]) {
           return { error: { code: 400, message: `Model ${json.model} pricing unknown` } };
@@ -199,7 +208,8 @@ export const providers = {
       let json, model;
       if (request.method == "POST" && request.headers.get("Content-Type")?.includes("application/json")) {
         // For chat POSTs, get { model }. Reject if model pricing unknown (unless using native key)
-        json = await request.json();
+        json = await requestJson(request);
+        if (!json) return invalidJson;
         model = json.model ?? path.match(/models\/([^:]+)/)?.[1];
         // Skip pricing validation for native keys (user handles their own costs)
         if (!nativeKey && model && !geminiCost[model]) {
